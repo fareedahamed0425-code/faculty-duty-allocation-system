@@ -1,5 +1,6 @@
+"use client";
 import React from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from '@/lib/router-compat';
 import { useAuth } from '../../context/AuthContext';
 import {
   LayoutDashboard,
@@ -16,6 +17,8 @@ import {
   GraduationCap,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
+  Upload,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -98,6 +101,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Timetable Explorer', 
       shortLabel: 'Timetable',
       icon: Calendar, 
+      visible: true 
+    },
+    { 
+      id: 'upload-timetable', 
+      path: '/upload-timetable',
+      label: 'Upload Timetable', 
+      shortLabel: 'Upload',
+      icon: Upload, 
+      visible: isAdmin 
+    },
+    { 
+      id: 'exam-duties', 
+      path: '/exam-duties',
+      label: 'Exam Duties', 
+      shortLabel: 'Exams',
+      icon: ClipboardCheck, 
       visible: true 
     },
     { 

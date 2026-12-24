@@ -5,7 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, 
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_
 from app.db.session import get_db
-from app.models.entities import ExamDuty, Faculty, Notification, AuditLog, User, Absence, TimetableVersion, TimetableEntry, SubstitutionDuty
+from app.models.entities import (
+    ExamDuty, Faculty, Notification, AuditLog, User, Absence, TimetableVersion, TimetableEntry, TimetableEntryFaculty, SubstitutionDuty, AcademicHoliday, Room
+)
 from app.schemas.schemas import ExamDutyCreate, ExamDutyOut, DynamicExamAllocationRequest, DynamicExamAllocationOut, DynamicExamCandidateEvaluation
 from app.api.deps import get_current_user, require_admin
 
@@ -89,16 +91,69 @@ def list_exam_duties(
     duties = query.order_by(ExamDuty.date.asc(), ExamDuty.reporting_time.asc()).all()
     return [enrich_exam_duty_out(d) for d in duties]
 
+def _resolve_exam_room(db: Session, venue: str) -> Optional[int]:
+    v = (venue or "").strip()
+    if not v:
+        return None
+    room = db.query(Room).filter(Room.name.ilike(v)).first()
+    if not room:
+        room = Room(name=v, room_type="HALL")
+        db.add(room)
+        db.flush()
+    return room.id
+
+
 @router.post("", response_model=ExamDutyOut)
 def allocate_exam_duty(
     payload: ExamDutyCreate,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user)
+    current_user = Depends(require_admin)
 ):
     faculty = db.query(Faculty).filter(Faculty.id == payload.assigned_faculty_id).first()
     if not faculty:
         raise HTTPException(status_code=404, detail="Faculty member not found.")
 
+    holiday = db.query(AcademicHoliday).filter(AcademicHoliday.date == payload.date).first()
+    if holiday:
+        raise HTTPException(status_code=400, detail=f"Cannot schedule exam duty on holiday: {holiday.name} ({payload.date}).")
+
+    absence = db.query(Absence).filter(
+        Absence.faculty_id == faculty.id,
+        Absence.date <= payload.date,
+        or_(Absence.end_date == None, Absence.end_date >= payload.date),
+        Absence.status.in_(["CONFIRMED", "REPORTED", "APPROVED", "PENDING"])
+    ).first()
+    if absence:
+        raise HTTPException(status_code=400, detail=f"{faculty.name} is on leave on {payload.date}.")
+
+    exam_s = parse_time_to_minutes(payload.exam_start_time)
+    exam_e = parse_time_to_minutes(payload.exam_end_time)
+    if exam_e <= exam_s:
+        exam_e = exam_s + 180
+
+    existing_ed = db.query(ExamDuty).filter(
+        ExamDuty.assigned_faculty_id == faculty.id,
+        ExamDuty.date == payload.date,
+        ExamDuty.status.in_(["SCHEDULED", "ACKNOWLEDGED"])
+    ).all()
+    for ed in existing_ed:
+        if intervals_overlap(exam_s, exam_e, parse_time_to_minutes(ed.exam_start_time), parse_time_to_minutes(ed.exam_end_time)):
+            raise HTTPException(status_code=400, detail=f"{faculty.name} already has an overlapping exam duty ({ed.exam_name}) on {payload.date}.")
+
+    active_tt = db.query(TimetableVersion).filter(TimetableVersion.is_active == True).first()
+    if active_tt:
+        junc_ids = db.query(TimetableEntryFaculty.timetable_entry_id).filter(TimetableEntryFaculty.faculty_id == faculty.id)
+        tt_entries = db.query(TimetableEntry).filter(
+            TimetableEntry.timetable_version_id == active_tt.id,
+            TimetableEntry.day_of_week == payload.date.weekday(),
+            or_(TimetableEntry.faculty_id == faculty.id, TimetableEntry.co_faculty_id == faculty.id, TimetableEntry.id.in_(junc_ids))
+        ).all()
+        for tte in tt_entries:
+            if intervals_overlap(exam_s, exam_e, parse_time_to_minutes(tte.start_time), parse_time_to_minutes(tte.end_time)):
+                c_name = tte.class_section.name if tte.class_section else "Class"
+                raise HTTPException(status_code=400, detail=f"{faculty.name} has a regular class ({c_name}) at {tte.start_time}-{tte.end_time}.")
+
+    room_id = _resolve_exam_room(db, payload.venue)
     duty = ExamDuty(
         exam_name=payload.exam_name,
         course_code=payload.course_code,
@@ -108,6 +163,7 @@ def allocate_exam_duty(
         exam_start_time=payload.exam_start_time,
         exam_end_time=payload.exam_end_time,
         venue=payload.venue,
+        room_id=room_id,
         assigned_faculty_id=payload.assigned_faculty_id,
         role_type=payload.role_type,
         allotted_by=current_user.full_name,
@@ -169,17 +225,21 @@ def allocate_exam_duty(
 def dynamic_allocate_exam_duties(
     payload: DynamicExamAllocationRequest,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user)
+    current_user = Depends(require_admin)
 ):
     """
     Dynamically allocate exam invigilation duties across available faculty.
     Evaluates:
-      1. Active status
+      1. Active status, holiday check & exemption/target_roles
       2. Leave/Absence records on target date
       3. Existing exam duty conflicts during the slot
       4. Regular timetable class conflicts (if strict check enabled)
       5. Workload balancing: prioritizes faculty with lowest cumulative exam duties.
     """
+    holiday = db.query(AcademicHoliday).filter(AcademicHoliday.date == payload.date).first()
+    if holiday:
+        raise HTTPException(status_code=400, detail=f"Cannot allocate exam duties on holiday: {holiday.name} ({payload.date}).")
+
     exam_start_min = parse_time_to_minutes(payload.exam_start_time)
     exam_end_min = parse_time_to_minutes(payload.exam_end_time)
     if exam_end_min <= exam_start_min:
@@ -196,12 +256,26 @@ def dynamic_allocate_exam_duties(
     # Find active timetable version for timetable conflict check
     active_tt = db.query(TimetableVersion).filter(TimetableVersion.is_active == True).first()
     weekday = payload.date.weekday()
+    allowed_roles = {r.upper() for r in (payload.target_roles or ["FACULTY"])}
 
     evaluations: List[DynamicExamCandidateEvaluation] = []
     available_candidates = []
 
     for fac in faculties:
         dept_name = fac.department.name if fac.department else "N/A"
+        fac_role_name = (fac.role.name.upper() if fac.role else "FACULTY")
+
+        if fac.is_exempt and fac_role_name not in allowed_roles:
+            evaluations.append(DynamicExamCandidateEvaluation(
+                faculty_id=fac.id,
+                faculty_name=fac.name,
+                faculty_code=fac.faculty_id,
+                department_name=dept_name,
+                status="UNAVAILABLE_EXEMPT",
+                reason=f"Faculty role ({fac_role_name}) is exempt from exam duties",
+                current_exam_duty_count=0
+            ))
+            continue
         
         # 1. Check Leave / Absence
         absence = db.query(Absence).filter(
@@ -333,6 +407,7 @@ def dynamic_allocate_exam_duties(
             ))
 
     # Create the exam duties and notifications
+    room_id = _resolve_exam_room(db, payload.venue)
     created_duties = []
     for c in selected_candidates:
         fac = c["faculty"]
@@ -345,6 +420,7 @@ def dynamic_allocate_exam_duties(
             exam_start_time=payload.exam_start_time,
             exam_end_time=payload.exam_end_time,
             venue=payload.venue,
+            room_id=room_id,
             assigned_faculty_id=fac.id,
             role_type=payload.role_type,
             allotted_by=current_user.full_name,
@@ -422,6 +498,10 @@ def acknowledge_exam_duty(
     if not duty:
         raise HTTPException(status_code=404, detail="Exam duty not found.")
 
+    user_role = current_user.role.name if current_user.role else ""
+    if user_role != "ADMIN" and current_user.faculty_id != duty.assigned_faculty_id:
+        raise HTTPException(status_code=403, detail="You can only acknowledge your own exam duty.")
+
     duty.status = "ACKNOWLEDGED"
     db.commit()
     return {"success": True, "message": "Exam duty acknowledged successfully."}
@@ -430,7 +510,7 @@ def acknowledge_exam_duty(
 def cancel_exam_duty(
     duty_id: int,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user)
+    current_user = Depends(require_admin)
 ):
     duty = db.query(ExamDuty).filter(ExamDuty.id == duty_id).first()
     if not duty:
@@ -473,7 +553,7 @@ def download_exam_timetable_template():
 async def preview_exam_timetable_import(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user)
+    current_user = Depends(require_admin)
 ):
     """Parses and validates an uploaded exam timetable CSV or Excel spreadsheet."""
     from app.services.exam_timetable_service import parse_and_validate_exam_timetable
@@ -487,7 +567,7 @@ async def preview_exam_timetable_import(
 def confirm_exam_timetable_import(
     payload: Dict[str, Any],
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user)
+    current_user = Depends(require_admin)
 ):
     """
     Confirms batch exam schedule entries, dynamically allocates invigilators,

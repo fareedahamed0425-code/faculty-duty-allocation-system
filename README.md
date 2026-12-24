@@ -72,10 +72,11 @@ The automated allocation engine solves substitution requirements using a strict 
 
 ---
 
-### 🤖 6. AI Scheduling Advisor & Operational Assistant
-* **Contextual User Guide:** Guides faculty, coordinators, Deans, and Admins through portal operations with plain-language step-by-step instructions.
-* **Live Database Grounding:** Queries real-time Neon PostgreSQL tables to report current absences, unallocated classes, active faculty counts, and weekly workload quotas.
-* **Strict Zero-Code Policy:** Designed exclusively for human operational assistance without generating programming code or scripts.
+### 🤖 6. AI Scheduling Advisor & Decoupled Document Ingestion
+* **Contextual User Guide:** Guides faculty, coordinators, Deans, and Admins through portal operations with plain-language step-by-step instructions (`nvidia/nemotron-3-ultra-550b-a55b`).
+* **Dedicated Table Detection (`nvidia/nemotron-3.5-parse`):** Isolated table boundary and grid detection for uploaded PDFs and images via `POST /api/v1/timetables/upload-and-parse`.
+* **Hierarchical Merge-Aware Excel Parser:** Detects all sheets and stacked timetable blocks (`Class Sections`, `INDIVIDUAL`, `labs & sports`), preserves merged lab spans, and resolves subject/faculty legends without row shifting.
+* **Live Database Grounding:** Queries real-time PostgreSQL/SQLite tables to report current absences, unallocated classes, active faculty counts, and weekly workload quotas.
 
 ---
 
@@ -145,12 +146,13 @@ postgresql://<username>:<password>@<neon_subdomain>.aws.neon.tech/<dbname>?sslmo
 
 ---
 
-## 💻 Getting Started
+## 💻 How to Run This Project
 
 ### Prerequisites
 * **Python 3.10+** (Tested on Python 3.13)
 * **Node.js 18+** & **npm**
 * **Git**
+* *(Optional)* **Docker & Docker Compose** for containerized deployment
 
 ---
 
@@ -165,51 +167,89 @@ cd faculty-duty-allocation-system
 ### 2. Environment Configuration
 Copy `.env.example` to `.env`:
 ```bash
+# Windows (PowerShell)
+Copy-Item .env.example .env
+
+# Linux / macOS
 cp .env.example .env
 ```
 
-Ensure your `.env` contains your Neon PostgreSQL connection string:
+Update `.env` with your database, JWT secret, and NVIDIA AI model settings:
 ```env
-DATABASE_URL=postgresql://<username>:<password>@<neon_host>/<dbname>?sslmode=require
+# Database (SQLite for quick local run, or Neon PostgreSQL URL)
+DATABASE_URL=sqlite:///./faculty_scheduler.db
+# DATABASE_URL=postgresql://<username>:<password>@<neon_host>/<dbname>?sslmode=require
+
 SECRET_KEY=your_production_grade_secret_jwt_key
-PORT=8000
-VITE_API_URL=http://localhost:8000/api/v1
+PORT=8008
+VITE_API_URL=http://localhost:8008/api/v1
+
+# Dedicated Single-Responsibility NVIDIA AI Models
+NVIDIA_API_KEY=your_nvidia_api_key_here
+NVIDIA_MODEL=nvidia/nemotron-3-ultra-550b-a55b
+NVIDIA_TABLE_PARSE_MODEL=nvidia/nemotron-3.5-parse
+NVIDIA_INVOKE_URL=https://integrate.api.nvidia.com/v1/chat/completions
 ```
 
 ---
 
-### 3. Run Locally
+### 3. Install Dependencies
 
-#### Option A: 1-Command Unified Launcher
+**Backend (Python):**
+```bash
+python -m venv .venv
+
+# Windows (PowerShell):
+.\.venv\Scripts\Activate.ps1
+# Linux / macOS:
+source .venv/bin/activate
+
+pip install -r backend/requirements.txt
+```
+
+**Frontend (Node.js):**
+```bash
+cd frontend
+npm install
+cd ..
+```
+
+---
+
+### 4. Run Locally
+
+#### Option A: 1-Command Unified Launcher (Recommended)
+Starts both the FastAPI backend (port `8008`) and Vite React frontend (port `5174`) together:
 ```bash
 python run_app.py
 ```
 
-#### Option B: Standalone Servers
+#### Option B: Standalone Servers (Two Terminals)
 
-**Start Backend (Terminal 1):**
+**Terminal 1 — Backend:**
 ```bash
 cd backend
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# Linux/macOS:
-source .venv/bin/activate
-
-pip install -r requirements.txt
-uvicorn app.main:app --port 8000 --reload
+uvicorn app.main:app --host 0.0.0.0 --port 8008 --reload
 ```
 
-**Start Frontend (Terminal 2):**
+**Terminal 2 — Frontend:**
 ```bash
 cd frontend
-npm install
 npm run dev
 ```
 
-* **Frontend Application:** `http://localhost:3000`
-* **FastAPI Interactive Swagger Docs:** `http://localhost:8000/docs`
-* **API Health Check:** `http://localhost:8000/api/v1/health`
+Once running, open:
+* **Frontend Application:** `http://localhost:5174`
+* **Backend API:** `http://localhost:8008/api/v1`
+* **FastAPI Swagger Docs:** `http://localhost:8008/docs`
+* **API Health Check:** `http://localhost:8008/api/v1/health`
+
+#### Option C: Docker Compose
+```bash
+docker compose up --build
+```
+* **Frontend (Nginx):** `http://localhost:3000`
+* **Backend API:** `http://localhost:8000`
 
 ---
 
@@ -221,22 +261,25 @@ Initial default login credentials:
 | :--- | :--- | :--- | :--- |
 | **⚙️ ADMIN** | `admin@apollouniversity.edu.in` | `Apollo@2026` | Full System & Governance Access |
 
-> **Note:** All mock faculty and test users have been wiped. You can register new real faculty and assign roles directly via the **User Management** & **Faculty Directory** portals in the Admin dashboard.
-
+> **Note:** You can register new faculty and assign roles directly via the **User Management** & **Faculty Directory** portals in the Admin dashboard.
 
 ---
 
 ## 🧪 Testing & Verification
 
-Run the comprehensive test suite (13 test suites covering constraints, ranking, absences, and role governance):
+Run the backend test suite (including allocation rules, multi-sheet workbook parsing, and `nemotron-3.5-parse` pipeline isolation tests):
 ```bash
-cd backend
-python -m pytest
+# Windows (PowerShell)
+$env:PYTHONPATH="backend"; pytest backend/tests -v
+
+# Linux / macOS
+PYTHONPATH=backend pytest backend/tests -v
 ```
 
-Verify frontend TypeScript compilation and production bundle:
+Verify frontend TypeScript compilation, linting, and production bundle:
 ```bash
 cd frontend
+npm run lint
 npm run build
 ```
 

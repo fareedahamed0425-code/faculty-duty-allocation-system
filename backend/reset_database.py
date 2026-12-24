@@ -128,10 +128,11 @@ def reset_to_clean_state():
             dept_map[dept.code] = dept
 
         # 4. Primary Admin User
+        from app.core.config import settings
         admin_user = User(
-            email="admin@apollouniversity.edu.in",
-            hashed_password=get_password_hash("Apollo@2026"),
-            full_name="Apollo Administrator",
+            email=settings.SUPER_ADMIN_EMAIL,
+            hashed_password=get_password_hash(settings.SUPER_ADMIN_PASSWORD),
+            full_name=settings.SUPER_ADMIN_NAME,
             role_id=roles_map["ADMIN"].id,
             is_active=True
         )

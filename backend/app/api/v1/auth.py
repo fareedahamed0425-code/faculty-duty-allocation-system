@@ -7,7 +7,7 @@ from app.core.security import verify_password, create_access_token
 
 from app.models.entities import User, Role, Faculty
 from app.schemas.schemas import Token, LoginRequest, UserOut
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, PRIMARY_ADMIN_EMAIL, _ensure_primary_admin
 from app.services.ai_faculty_extractor import sync_user_faculty_linkage
 
 router = APIRouter()
@@ -41,7 +41,10 @@ def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db)
 ):
-    user = db.query(User).filter(User.email == form_data.username).first()
+    clean_email = (form_data.username or "").strip().lower()
+    if clean_email == PRIMARY_ADMIN_EMAIL:
+        _ensure_primary_admin(db)
+    user = db.query(User).filter(User.email == clean_email).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -65,7 +68,10 @@ def json_login(
     payload: LoginRequest,
     db: Session = Depends(get_db)
 ):
-    user = db.query(User).filter(User.email == payload.email).first()
+    clean_email = (payload.email or "").strip().lower()
+    if clean_email == PRIMARY_ADMIN_EMAIL:
+        _ensure_primary_admin(db)
+    user = db.query(User).filter(User.email == clean_email).first()
     if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

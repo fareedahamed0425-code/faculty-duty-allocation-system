@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from app.api.v1 import (
     auth, users, faculty, timetables, absences, substitutions, reports,
-    notifications, system_rules, audit, ai, academic_calendar, exam_duties
+    notifications, system_rules, audit, ai, academic_calendar, exam_duties, system
 )
 
 api_router = APIRouter()
@@ -19,4 +19,6 @@ api_router.include_router(notifications.router, prefix="/notifications", tags=["
 api_router.include_router(system_rules.router, prefix="/system-rules", tags=["System Rules"])
 api_router.include_router(audit.router, prefix="/audit", tags=["Audit Trail"])
 api_router.include_router(ai.router, prefix="/ai", tags=["AI Assistant"])
+api_router.include_router(system.router, prefix="/system", tags=["System Management & Database Reset"])
+
 

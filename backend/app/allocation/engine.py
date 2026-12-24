@@ -3,7 +3,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from app.models.entities import (
     Faculty, TimetableVersion, TimetableEntry, SubstitutionRequirement,
-    SubstitutionDuty, Absence, AuditLog, Notification, ClassSection, Subject, User
+    SubstitutionDuty, Absence, AuditLog, Notification, ClassSection, Subject, User, SystemRule
 )
 from app.allocation.constraints import (
     check_rule_1_free_period,
@@ -44,6 +44,12 @@ def evaluate_candidates_for_requirement(
     eligible_list: List[Dict[str, Any]] = []
     rejected_list: List[Dict[str, Any]] = []
 
+    # Read live institutional limits from DB SystemRule table with .env fallbacks
+    daily_rule = db.query(SystemRule).filter(SystemRule.rule_key == "rule_2_daily_limit", SystemRule.is_active == True).first()
+    weekly_rule = db.query(SystemRule).filter(SystemRule.rule_key == "rule_3_weekly_cap", SystemRule.is_active == True).first()
+    max_daily_classes = int(daily_rule.rule_value) if daily_rule and str(daily_rule.rule_value).isdigit() else settings.MAX_DAILY_REGULAR_CLASSES
+    max_weekly_subs = int(weekly_rule.rule_value) if weekly_rule and str(weekly_rule.rule_value).isdigit() else settings.MAX_WEEKLY_SUBSTITUTIONS
+
     target_date = requirement.date
     day_of_week = requirement.day_of_week
     p_start = requirement.period_start
@@ -73,14 +79,14 @@ def evaluate_candidates_for_requirement(
 
         # Rule 2: Daily regular class limit (< 3 regular classes today)
         r2_ok, daily_classes, r2_reason = check_rule_2_daily_class_limit(
-            db, version.id, faculty.id, day_of_week, settings.MAX_DAILY_REGULAR_CLASSES
+            db, version.id, faculty.id, day_of_week, max_daily_classes
         )
         if not r2_ok:
             rejections.append(r2_reason)
 
         # Rule 3: Weekly substitution limit (< 4 substitutions this week)
         r3_ok, weekly_subs, r3_reason = check_rule_3_weekly_substitution_limit(
-            db, faculty.id, target_date, faculty.max_weekly_substitutions or settings.MAX_WEEKLY_SUBSTITUTIONS
+            db, faculty.id, target_date, faculty.max_weekly_substitutions or max_weekly_subs
         )
         if not r3_ok:
             rejections.append(r3_reason)

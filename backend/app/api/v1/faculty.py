@@ -53,6 +53,8 @@ def enrich_faculty_out(faculty: Faculty, db: Session, target_date: Optional[date
         is_substitution_eligible=faculty.is_substitution_eligible,
         is_exempt=faculty.is_exempt,
         max_weekly_substitutions=faculty.max_weekly_substitutions or 4,
+        target_workload_hours=faculty.target_workload_hours or 20,
+        declared_workload_hours=faculty.declared_workload_hours or 20,
         subject_expertise=faculty.subject_expertise or [],
         status=faculty.status,
         weekly_substitution_count=sub_count,
@@ -183,3 +185,82 @@ def create_faculty(
     db.refresh(faculty)
     return enrich_faculty_out(faculty, db)
 
+
+
+@router.get("/{faculty_id}/workload-stats")
+def get_faculty_workload_stats(faculty_id: int, db: Session = Depends(get_db)):
+    fac = db.query(Faculty).filter(Faculty.id == faculty_id).first()
+    if not fac:
+        raise HTTPException(status_code=404, detail="Faculty not found")
+    return {
+        "faculty_id": fac.id,
+        "faculty_name": fac.name,
+        "target_workload_hours": fac.target_workload_hours or 20,
+        "declared_workload_hours": fac.declared_workload_hours or 20,
+        "weekly_substitution_count": fac.weekly_substitution_count or 0,
+        "max_weekly_substitutions": fac.max_weekly_substitutions or 3
+    }
+
+@router.get("/{faculty_id}/today-schedule")
+def get_faculty_today_schedule(faculty_id: int, db: Session = Depends(get_db)):
+    from datetime import date
+    from app.models.entities import TimetableEntry, SubstitutionDuty, ExamDuty
+    today = date.today()
+    day_of_week = today.isoweekday()
+    if day_of_week == 7:
+        day_of_week = 0
+
+    regular_entries = db.query(TimetableEntry).filter(
+        (TimetableEntry.faculty_id == faculty_id) | (TimetableEntry.co_faculty_id == faculty_id),
+        TimetableEntry.day_of_week == day_of_week
+    ).all()
+
+    sub_duties = db.query(SubstitutionDuty).filter(
+        SubstitutionDuty.assigned_faculty_id == faculty_id,
+        SubstitutionDuty.date == today
+    ).all()
+
+    exam_duties = db.query(ExamDuty).filter(
+        ExamDuty.assigned_faculty_id == faculty_id,
+        ExamDuty.date == today
+    ).all()
+
+    return {
+        "regular_classes": [
+            {
+                "id": e.id,
+                "subject_code": e.subject.code if e.subject else "",
+                "subject_name": e.subject.name if e.subject else "",
+                "class_name": e.class_section.name if e.class_section else "",
+                "room_number": e.room_number,
+                "start_time": e.start_time,
+                "end_time": e.end_time,
+                "entry_type": e.entry_type or "THEORY",
+                "co_faculty_name": e.co_faculty.name if e.co_faculty else None
+            }
+            for e in regular_entries
+        ],
+        "substitution_duties": [
+            {
+                "id": s.id,
+                "class_name": s.class_name,
+                "subject_name": s.subject_name,
+                "original_faculty_name": s.original_faculty_name,
+                "period_start": s.period_start,
+                "period_end": s.period_end
+            }
+            for s in sub_duties
+        ],
+        "exam_duties": [
+            {
+                "id": ed.id,
+                "exam_name": ed.exam_name,
+                "venue": ed.venue,
+                "role_type": ed.role_type,
+                "reporting_time": ed.reporting_time,
+                "exam_start_time": ed.exam_start_time,
+                "exam_end_time": ed.exam_end_time
+            }
+            for ed in exam_duties
+        ]
+    }

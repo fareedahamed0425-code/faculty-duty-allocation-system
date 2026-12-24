@@ -57,12 +57,28 @@ class Department(Base):
     subjects = relationship("Subject", back_populates="department")
 
 
+class Room(Base):
+    __tablename__ = "rooms"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(50), unique=True, nullable=False, index=True)  # Room-322, LAB-1, ECE LAB, SPORTS
+    room_type = Column(String(30), default="CLASSROOM")  # CLASSROOM, LAB, HALL, GROUND
+    capacity = Column(Integer, default=60)
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    department = relationship("Department")
+
+
 class Subject(Base):
     __tablename__ = "subjects"
 
     id = Column(Integer, primary_key=True, index=True)
-    code = Column(String(20), unique=True, nullable=False, index=True)  # CS101, EC201, MA301
+    code = Column(String(20), nullable=False, index=True)  # CS101, EC201, MA301
     name = Column(String(100), nullable=False)
+    acronym = Column(String(30), nullable=True, index=True)  # PPS, EP, DMGT, FSWD, BDA
+    subject_type = Column(String(30), default="CORE")  # CORE, LAB, ELECTIVE, VALUE_ADDED, SKILL, NON_CREDIT
     department_id = Column(Integer, ForeignKey("departments.id"), nullable=False)
     credits = Column(Integer, default=3)
     is_active = Column(Boolean, default=True)
@@ -70,20 +86,33 @@ class Subject(Base):
 
     department = relationship("Department", back_populates="subjects")
 
+    __table_args__ = (
+        UniqueConstraint("code", "department_id", name="uq_subject_code_dept"),
+    )
+
 
 class ClassSection(Base):
     __tablename__ = "class_sections"
 
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(50), unique=True, nullable=False, index=True)  # CSE-A, CSE-B, ECE-A, MECH-A
+    name = Column(String(50), nullable=False, index=True)  # CSE-A, CSE-B, ECE-A, MECH-A
     department_id = Column(Integer, ForeignKey("departments.id"), nullable=False)
     academic_year = Column(String(20), default="2026")
     semester = Column(Integer, default=1)
     year_level = Column(Integer, default=1)  # 1 = 1st Year, 2 = 2nd Year, 3 = 3rd Year, 4 = 4th Year
     capacity = Column(Integer, default=60)
+    default_room_no = Column(String(50), nullable=True)  # Room 322, Room 323, Room 308
+    room_id = Column(Integer, ForeignKey("rooms.id"), nullable=True, index=True)
+    class_teacher_id = Column(Integer, ForeignKey("faculty.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     department = relationship("Department", back_populates="classes")
+    room = relationship("Room")
+    class_teacher = relationship("Faculty", foreign_keys=[class_teacher_id])
+
+    __table_args__ = (
+        UniqueConstraint("name", "academic_year", "semester", name="uq_class_name_year_sem"),
+    )
 
     @property
     def effective_year(self) -> int:
@@ -124,7 +153,7 @@ class Faculty(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     faculty_id = Column(String(30), unique=True, nullable=False, index=True)  # FAC-001
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, unique=True)
     name = Column(String(100), nullable=False, index=True)
     email = Column(String(100), unique=True, nullable=False, index=True)
     phone = Column(String(20), nullable=True)
@@ -136,6 +165,8 @@ class Faculty(Base):
     is_substitution_eligible = Column(Boolean, default=True)
     is_exempt = Column(Boolean, default=False)
     max_weekly_substitutions = Column(Integer, default=4)
+    target_workload_hours = Column(Integer, default=20)  # Dean: 10, PC: 16, Faculty: 20-24
+    declared_workload_hours = Column(Integer, default=20)
     
     subject_expertise = Column(JSON, default=list)  # list of subject codes or tags
     status = Column(String(20), default="ACTIVE")  # ACTIVE, INACTIVE, ON_LEAVE
@@ -145,7 +176,7 @@ class Faculty(Base):
     user = relationship("User", back_populates="faculty_profile")
     department = relationship("Department", back_populates="faculty_members")
     role = relationship("Role", back_populates="faculty_members")
-    timetable_entries = relationship("TimetableEntry", back_populates="faculty", cascade="all, delete-orphan")
+    timetable_entries = relationship("TimetableEntry", foreign_keys="TimetableEntry.faculty_id", back_populates="faculty", cascade="all, delete-orphan")
     absences = relationship("Absence", back_populates="faculty", cascade="all, delete-orphan")
     assigned_duties = relationship("SubstitutionDuty", foreign_keys="SubstitutionDuty.assigned_faculty_id", back_populates="assigned_faculty")
     original_duties = relationship("SubstitutionDuty", foreign_keys="SubstitutionDuty.original_faculty_id", back_populates="original_faculty")
@@ -171,23 +202,49 @@ class TimetableEntry(Base):
     id = Column(Integer, primary_key=True, index=True)
     timetable_version_id = Column(Integer, ForeignKey("timetable_versions.id"), nullable=False, index=True)
     faculty_id = Column(Integer, ForeignKey("faculty.id"), nullable=False, index=True)
+    co_faculty_id = Column(Integer, ForeignKey("faculty.id"), nullable=True, index=True)
     class_section_id = Column(Integer, ForeignKey("class_sections.id"), nullable=False, index=True)
     subject_id = Column(Integer, ForeignKey("subjects.id"), nullable=False)
     
     day_of_week = Column(Integer, nullable=False, index=True)  # 0=Monday, 1=Tuesday, 2=Wednesday, 3=Thursday, 4=Friday, 5=Saturday, 6=Sunday
+    period_id = Column(Integer, ForeignKey("timetable_periods.id"), nullable=True, index=True)
     start_time = Column(String(10), nullable=False)  # "09:00"
     end_time = Column(String(10), nullable=False)    # "10:00"
     room_number = Column(String(30), default="Room-101")
+    room_id = Column(Integer, ForeignKey("rooms.id"), nullable=True, index=True)
+    entry_type = Column(String(30), default="THEORY")  # THEORY, LAB, MENTORING, ELECTIVE, SEMINAR, APTITUDE, SPORTS, LIBRARY, VAC
     created_at = Column(DateTime, default=datetime.utcnow)
 
     version = relationship("TimetableVersion", back_populates="entries")
-    faculty = relationship("Faculty", back_populates="timetable_entries")
+    faculty = relationship("Faculty", foreign_keys=[faculty_id], back_populates="timetable_entries")
+    co_faculty = relationship("Faculty", foreign_keys=[co_faculty_id])
     class_section = relationship("ClassSection")
     subject = relationship("Subject")
+    period = relationship("TimetablePeriod")
+    room = relationship("Room")
+    faculty_assignments = relationship("TimetableEntryFaculty", back_populates="timetable_entry", cascade="all, delete-orphan")
 
     __table_args__ = (
         Index("idx_tt_fac_day", "timetable_version_id", "faculty_id", "day_of_week"),
         Index("idx_tt_class_day", "timetable_version_id", "class_section_id", "day_of_week"),
+        Index("idx_tt_period_day", "timetable_version_id", "period_id", "day_of_week"),
+    )
+
+
+class TimetableEntryFaculty(Base):
+    __tablename__ = "timetable_entry_faculty"
+
+    id = Column(Integer, primary_key=True, index=True)
+    timetable_entry_id = Column(Integer, ForeignKey("timetable_entries.id", ondelete="CASCADE"), nullable=False, index=True)
+    faculty_id = Column(Integer, ForeignKey("faculty.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String(30), default="PRIMARY")  # PRIMARY, CO_FACULTY, LAB_ASSISTANT
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    timetable_entry = relationship("TimetableEntry", back_populates="faculty_assignments")
+    faculty = relationship("Faculty")
+
+    __table_args__ = (
+        UniqueConstraint("timetable_entry_id", "faculty_id", name="uq_tt_entry_faculty"),
     )
 
 
@@ -305,6 +362,7 @@ class ExamDuty(Base):
     exam_start_time = Column(String(20), nullable=False)  # e.g., "09:00 AM"
     exam_end_time = Column(String(20), nullable=False)  # e.g., "12:00 PM"
     venue = Column(String(100), nullable=False)  # e.g., Exam Hall B-204, Block-3
+    room_id = Column(Integer, ForeignKey("rooms.id"), nullable=True, index=True)
     assigned_faculty_id = Column(Integer, ForeignKey("faculty.id"), nullable=False, index=True)
     role_type = Column(String(50), default="Room Invigilator")  # Room Invigilator, Chief Superintendent, Hall Supervisor, Flying Squad, Reliever
     allotted_by = Column(String(100), default="Admin / Exam Cell")

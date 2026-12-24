@@ -78,6 +78,8 @@ class SubjectOut(BaseModel):
     id: int
     code: str
     name: str
+    acronym: Optional[str] = None
+    subject_type: Optional[str] = "CORE"
     department_id: int
     credits: int
     is_active: bool
@@ -101,6 +103,9 @@ class ClassSectionOut(BaseModel):
     academic_year: str
     semester: int
     capacity: int
+    default_room_no: Optional[str] = None
+    class_teacher_id: Optional[int] = None
+    class_teacher_name: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -127,6 +132,8 @@ class FacultyUpdate(BaseModel):
     is_substitution_eligible: Optional[bool] = None
     is_exempt: Optional[bool] = None
     max_weekly_substitutions: Optional[int] = None
+    target_workload_hours: Optional[int] = None
+    declared_workload_hours: Optional[int] = None
     subject_expertise: Optional[List[str]] = None
     phone: Optional[str] = None
     status: Optional[str] = None
@@ -187,18 +194,22 @@ class TimetablePeriodCreate(BaseModel):
 # --- Timetables ---
 class TimetableEntryCreate(BaseModel):
     faculty_id: int
+    co_faculty_id: Optional[int] = None
     class_section_id: int
     subject_id: int
     day_of_week: int = Field(..., ge=0, le=6)
     start_time: str
     end_time: str
     room_number: str = "Room-101"
+    entry_type: str = "THEORY"
     timetable_version_id: Optional[int] = None
 
 class TimetableEntryUpdate(BaseModel):
     faculty_id: Optional[int] = None
+    co_faculty_id: Optional[int] = None
     subject_id: Optional[int] = None
     room_number: Optional[str] = None
+    entry_type: Optional[str] = None
     day_of_week: Optional[int] = Field(None, ge=0, le=6)
     start_time: Optional[str] = None
     end_time: Optional[str] = None
@@ -208,6 +219,8 @@ class TimetableEntryOut(BaseModel):
     timetable_version_id: int
     faculty_id: int
     faculty_name: Optional[str] = None
+    co_faculty_id: Optional[int] = None
+    co_faculty_name: Optional[str] = None
     class_section_id: int
     class_name: Optional[str] = None
     subject_id: int
@@ -217,6 +230,7 @@ class TimetableEntryOut(BaseModel):
     start_time: str
     end_time: str
     room_number: str
+    entry_type: Optional[str] = "THEORY"
 
     class Config:
         from_attributes = True
@@ -273,14 +287,22 @@ class TimetableImportPreview(BaseModel):
     sheets_scanned: Optional[List[str]] = None
     ai_scan_performed: bool = False
     classes_summary: Optional[List[Dict[str, Any]]] = None
+    classes: Optional[List[Dict[str, Any]]] = None
+    faculties_count: Optional[int] = None
+    is_multi_sheet: bool = False
+    suggested_version_name: Optional[str] = None
+    detected_academic_year: Optional[str] = None
+    detected_semester: Optional[int] = None
     message: Optional[str] = None
 
 class TimetableImportConfirm(BaseModel):
     version_name: str
-    academic_year: str = "2026"
-    semester: int = 1
-    activate_immediately: bool = True
-    entries: List[Dict[str, Any]]
+    academic_year: Optional[str] = "2026-2027"
+    semester: Optional[int] = 1
+    activate_immediately: Optional[bool] = True
+    activate_now: Optional[bool] = None
+    entries: Optional[List[Dict[str, Any]]] = None
+    preview_data: Optional[Dict[str, Any]] = None
 
 
 # --- Absences & Leaves ---

@@ -1,7 +1,7 @@
 from datetime import date, datetime, timedelta
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, and_, or_
 from app.models.entities import (
     Faculty, Department, TimetableEntry, TimetableVersion, Absence,
     SubstitutionRequirement, SubstitutionDuty, AuditLog
@@ -19,7 +19,14 @@ def get_dashboard_stats(db: Session, target_date: Optional[date] = None) -> Dict
     active_faculty = db.query(Faculty).filter(Faculty.status == "ACTIVE").count()
 
     today_absences = db.query(Absence).filter(
-        Absence.date == target_date,
+        or_(
+            Absence.date == target_date,
+            and_(
+                Absence.end_date != None,
+                Absence.date <= target_date,
+                Absence.end_date >= target_date
+            )
+        ),
         Absence.status != "CANCELLED"
     ).count()
 

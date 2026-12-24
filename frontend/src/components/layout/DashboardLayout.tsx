@@ -1,24 +1,25 @@
+"use client";
 import React, { useState, useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet } from '@/lib/router-compat';
 import { Navbar } from './Navbar';
 import { Sidebar } from './Sidebar';
 import { MobileBottomNav } from './MobileBottomNav';
 import { MobileDrawer } from './MobileDrawer';
 import { AIAssistantDrawer } from '../ai/AIAssistantDrawer';
 
-export const DashboardLayout: React.FC = () => {
+export const DashboardLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const [isAIDrawerOpen, setIsAIDrawerOpen] = useState<boolean>(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
   // Persistent sidebar collapsed state
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
+
+  useEffect(() => {
     try {
       const saved = localStorage.getItem('apollo_sidebar_collapsed');
-      return saved === 'true';
-    } catch {
-      return false;
-    }
-  });
+      if (saved === 'true') setIsSidebarCollapsed(true);
+    } catch {}
+  }, []);
 
   useEffect(() => {
     try {
@@ -49,7 +50,7 @@ export const DashboardLayout: React.FC = () => {
         {/* Content Area with mobile safe-padding and strictly bounded width */}
         <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-24 md:pb-8 overflow-y-auto min-w-0">
           <div className="w-full min-w-0 max-w-full">
-            <Outlet />
+            {children ?? <Outlet />}
           </div>
         </main>
       </div>

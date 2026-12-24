@@ -18,6 +18,7 @@ from app.services.timetable_service import (
     parse_and_validate_timetable_file, commit_timetable_version,
     normalize_time_str
 )
+from app.services.document_pipeline import DocumentIngestionPipeline, PipelineExecutionReport
 from app.allocation.constraints import time_overlaps
 
 router = APIRouter()
@@ -34,8 +35,8 @@ CANONICAL_COURSES = [
 DEFAULT_PERIODS = [
     {"period_number": 1, "name": "Period 1", "start_time": "09:00", "end_time": "10:00", "is_break": False},
     {"period_number": 2, "name": "Period 2", "start_time": "10:00", "end_time": "11:00", "is_break": False},
-    {"period_number": 3, "name": "Period 3", "start_time": "11:15", "end_time": "12:15", "is_break": False},
-    {"period_number": 4, "name": "Period 4", "start_time": "12:15", "end_time": "13:15", "is_break": False},
+    {"period_number": 3, "name": "Period 3", "start_time": "11:10", "end_time": "12:10", "is_break": False},
+    {"period_number": 4, "name": "Period 4", "start_time": "12:10", "end_time": "13:00", "is_break": False},
     {"period_number": 5, "name": "Period 5", "start_time": "14:00", "end_time": "15:00", "is_break": False},
     {"period_number": 6, "name": "Period 6", "start_time": "15:00", "end_time": "16:00", "is_break": False},
 ]
@@ -47,6 +48,8 @@ def enrich_entry_out(e: TimetableEntry) -> TimetableEntryOut:
         timetable_version_id=e.timetable_version_id,
         faculty_id=e.faculty_id,
         faculty_name=e.faculty.name if e.faculty else None,
+        co_faculty_id=e.co_faculty_id,
+        co_faculty_name=e.co_faculty.name if e.co_faculty else None,
         class_section_id=e.class_section_id,
         class_name=e.class_section.name if e.class_section else None,
         subject_id=e.subject_id,
@@ -55,7 +58,8 @@ def enrich_entry_out(e: TimetableEntry) -> TimetableEntryOut:
         day_of_week=e.day_of_week,
         start_time=e.start_time,
         end_time=e.end_time,
-        room_number=e.room_number
+        room_number=e.room_number,
+        entry_type=e.entry_type or "THEORY"
     )
 
 # =========================================================================
@@ -222,7 +226,23 @@ def get_timetable_hierarchy(db: Session = Depends(get_db)):
         for (sec_id,) in entries:
             entry_counts[sec_id] = entry_counts.get(sec_id, 0) + 1
 
-    all_sections = db.query(ClassSection).all()
+    all_sections = db.query(ClassSection).order_by(ClassSection.name.asc()).all()
+
+    def get_section_course_code(sec_name: str, sec_dept_code: Optional[str] = None) -> str:
+        name_u = (sec_name or "").upper()
+        if "AIML" in name_u:
+            return "AIML"
+        if "AIDS" in name_u or " AI " in name_u or "DS" in name_u or "DATA SCIENCE" in name_u:
+            return "AIDS"
+        if "AIHC" in name_u or "HEALTH" in name_u:
+            return "AIHC"
+        if "CC" in name_u or "CLOUD" in name_u or "HT" in name_u:
+            return "CC"
+        if "CS" in name_u and "CSE" not in name_u:
+            return "CS"
+        if sec_dept_code and sec_dept_code in ["CSE", "AIDS", "AIML", "CS", "CC", "AIHC"]:
+            return sec_dept_code
+        return "CSE"
 
     years_out = []
     for y_level in [1, 2, 3, 4]:
@@ -230,26 +250,27 @@ def get_timetable_hierarchy(db: Session = Depends(get_db)):
         for course_def in CANONICAL_COURSES:
             c_code = course_def["code"]
             dept = dept_by_code.get(c_code)
-            dept_id = dept.id if dept else 0
+            dept_id = dept.id if dept else (departments[0].id if departments else 0)
 
-            # Match real sections belonging to this department and year level
+            # Match real sections belonging to this course and year level
             matching_sections = []
-            if dept:
-                for sec in all_sections:
-                    if sec.department_id == dept.id:
-                        sec_year = sec.effective_year
-                        if sec_year == y_level:
-                            matching_sections.append(SectionHierarchyItem(
-                                id=sec.id,
-                                name=sec.name,
-                                department_id=sec.department_id,
-                                department_code=c_code,
-                                academic_year=sec.academic_year or "2026",
-                                semester=sec.semester or (y_level * 2 - 1),
-                                year_level=sec_year,
-                                capacity=sec.capacity or 60,
-                                total_entries=entry_counts.get(sec.id, 0)
-                            ))
+            for sec in all_sections:
+                sec_dept = next((d for d in departments if d.id == sec.department_id), None)
+                sec_dept_code = sec_dept.code.upper() if sec_dept else None
+                sec_course = get_section_course_code(sec.name, sec_dept_code)
+
+                if sec_course == c_code and sec.effective_year == y_level:
+                    matching_sections.append(SectionHierarchyItem(
+                        id=sec.id,
+                        name=sec.name,
+                        department_id=sec.department_id,
+                        department_code=c_code,
+                        academic_year=sec.academic_year or "2026",
+                        semester=sec.semester or (y_level * 2 - 1),
+                        year_level=sec.effective_year,
+                        capacity=sec.capacity or 60,
+                        total_entries=entry_counts.get(sec.id, 0)
+                    ))
 
             course_items.append(CourseHierarchyItem(
                 code=c_code,
@@ -430,14 +451,18 @@ def check_entry_conflicts(
     day_of_week: int,
     start_time: str,
     end_time: str,
+    co_faculty_id: Optional[int] = None,
     room_number: Optional[str] = None,
     exclude_entry_id: Optional[int] = None
 ) -> Optional[str]:
-    """Check for faculty schedule conflicts and room double-booking."""
-    # 1. Faculty conflict
+    """Check for primary faculty, co-faculty, and room conflicts."""
+    # 1. Primary faculty conflict
     fac_entries = db.query(TimetableEntry).filter(
         TimetableEntry.timetable_version_id == version_id,
-        TimetableEntry.faculty_id == faculty_id,
+        or_(
+            TimetableEntry.faculty_id == faculty_id,
+            TimetableEntry.co_faculty_id == faculty_id
+        ),
         TimetableEntry.day_of_week == day_of_week
     )
     if exclude_entry_id:
@@ -446,9 +471,29 @@ def check_entry_conflicts(
     for fe in fac_entries.all():
         if time_overlaps(fe.start_time, fe.end_time, start_time, end_time):
             c_name = fe.class_section.name if fe.class_section else "another class"
-            return f"Faculty Conflict: Selected faculty already teaches '{c_name}' on Day {day_of_week} at {fe.start_time}-{fe.end_time}."
+            f_name = fe.faculty.name if fe.faculty else "Selected faculty"
+            return f"Faculty Conflict: {f_name} already teaches '{c_name}' on Day {day_of_week} at {fe.start_time}-{fe.end_time}."
 
-    # 2. Room conflict
+    # 2. Co-faculty conflict
+    if co_faculty_id:
+        co_entries = db.query(TimetableEntry).filter(
+            TimetableEntry.timetable_version_id == version_id,
+            or_(
+                TimetableEntry.faculty_id == co_faculty_id,
+                TimetableEntry.co_faculty_id == co_faculty_id
+            ),
+            TimetableEntry.day_of_week == day_of_week
+        )
+        if exclude_entry_id:
+            co_entries = co_entries.filter(TimetableEntry.id != exclude_entry_id)
+
+        for ce in co_entries.all():
+            if time_overlaps(ce.start_time, ce.end_time, start_time, end_time):
+                c_name = ce.class_section.name if ce.class_section else "another class"
+                cf_name = ce.faculty.name if ce.faculty else "Co-faculty"
+                return f"Co-Faculty Conflict: {cf_name} already scheduled in '{c_name}' on Day {day_of_week} at {ce.start_time}-{ce.end_time}."
+
+    # 3. Room conflict
     if room_number and room_number.strip():
         rm_entries = db.query(TimetableEntry).filter(
             TimetableEntry.timetable_version_id == version_id,
@@ -461,7 +506,7 @@ def check_entry_conflicts(
         for re in rm_entries.all():
             if time_overlaps(re.start_time, re.end_time, start_time, end_time):
                 c_name = re.class_section.name if re.class_section else "another class"
-                return f"Room Conflict: Room '{room_number}' is already occupied by '{c_name}' on Day {day_of_week} at {re.start_time}-{re.end_time}."
+                return f"Room Conflict: Room/Lab '{room_number}' is already occupied by '{c_name}' on Day {day_of_week} at {re.start_time}-{re.end_time}."
 
     return None
 
@@ -645,23 +690,57 @@ async def preview_timetable_import(
         raise HTTPException(status_code=400, detail=result["error"])
     return result
 
+@router.post("/upload-and-parse", response_model=PipelineExecutionReport)
+async def upload_and_parse_timetable(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    admin_user = Depends(require_admin)
+):
+    """
+    Decoupled multi-stage document ingestion pipeline:
+    - Stage 1: Document Validator (File Integrity)
+    - Stage 2: Table Detector (nemotron-3.5-parse)
+    - Stage 3: Cell Extractor (Grid Structure Normalizer)
+    - Stage 4: Domain Entity Resolver (Faculty/Subject/Slot Mapping)
+    Each stage runs in strict isolation with clear diagnostic boundaries.
+    """
+    content = await file.read()
+    pipeline = DocumentIngestionPipeline()
+    report = pipeline.execute(content, file.filename, db=db)
+    if not report.success:
+        raise HTTPException(status_code=400, detail={
+            "error": "Document pipeline processing failed",
+            "stages": [s.model_dump() for s in report.stages]
+        })
+    return report
+
 @router.post("/import/confirm")
 def confirm_timetable_import(
     payload: TimetableImportConfirm,
     db: Session = Depends(get_db),
     admin_user = Depends(require_admin)
 ):
-    if not payload.entries:
-        raise HTTPException(status_code=400, detail="No entries provided to import.")
+    entries = payload.entries
+    if not entries and payload.preview_data:
+        entries = (
+            payload.preview_data.get("all_valid_entries")
+            or payload.preview_data.get("preview_entries")
+            or payload.preview_data.get("entries")
+        )
+
+    if not entries:
+        raise HTTPException(status_code=400, detail="No valid timetable entries found to import.")
+
+    activate = payload.activate_immediately if payload.activate_now is None else payload.activate_now
 
     result = commit_timetable_version(
         db=db,
         version_name=payload.version_name,
-        entries_data=payload.entries,
-        academic_year=payload.academic_year,
-        semester=payload.semester,
-        activate_immediately=payload.activate_immediately,
-        created_by=admin_user.full_name
+        entries_data=entries,
+        academic_year=payload.academic_year or "2026-2027",
+        semester=payload.semester or 1,
+        activate_immediately=activate,
+        created_by=admin_user.full_name or "Admin"
     )
     return result
 
@@ -704,3 +783,233 @@ def download_timetable_template_csv():
         headers={"Content-Disposition": "attachment; filename=apollo_timetable_template.csv"}
     )
 
+
+@router.post("/segregate")
+def segregate_master_timetable(
+    file: UploadFile = File(...),
+    download: bool = Query(False, description="If true, returns the segregated Excel workbook file"),
+    save_to_db: bool = Query(True, description="If true, creates and activates a new TimetableVersion with all entries in DB"),
+    db: Session = Depends(get_db),
+    admin_user = Depends(require_admin)
+):
+    """
+    Intelligently segregates a university multi-sheet timetable workbook:
+    - Parses all class timetable grids and Subject-to-Faculty directories.
+    - Inverts duties into individual faculty timetables and lab sheets.
+    - Detects schedule clashes and unassigned periods.
+    - Persists classes, subjects, faculty, and entries directly into DB.
+    - Returns analysis JSON or downloadable segregated Excel workbook.
+    """
+    import tempfile
+    import os
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+    from app.services.timetable_segregator import run_full_segregation
+
+    if not file.filename.lower().endswith((".xlsx", ".xls")):
+        raise HTTPException(status_code=400, detail="Only Excel (.xlsx, .xls) files are supported for multi-sheet segregation.")
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx") as in_tmp:
+        in_tmp.write(file.file.read())
+        in_tmp_path = in_tmp.name
+
+    out_tmp_path = in_tmp_path.replace(".xlsx", "_segregated.xlsx") if download else None
+
+    try:
+        results = run_full_segregation(
+            excel_path=in_tmp_path,
+            output_path=out_tmp_path,
+            db=db,
+            save_to_db=save_to_db,
+            created_by=admin_user.full_name or "Admin"
+        )
+        
+        if download:
+            if not out_tmp_path or not os.path.exists(out_tmp_path):
+                raise HTTPException(status_code=500, detail="Segregated Excel workbook could not be generated.")
+            return FileResponse(
+                path=out_tmp_path,
+                filename=f"segregated_{file.filename}",
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                background=BackgroundTask(lambda p=out_tmp_path: os.remove(p) if os.path.exists(p) else None),
+            )
+        
+        return {
+            "success": True,
+            "filename": file.filename,
+            "results": results
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        if out_tmp_path and os.path.exists(out_tmp_path):
+            try:
+                os.remove(out_tmp_path)
+            except Exception:
+                pass
+        raise HTTPException(status_code=500, detail=f"Timetable segregation failed: {str(e)}")
+    finally:
+        if os.path.exists(in_tmp_path):
+            try:
+                os.remove(in_tmp_path)
+            except Exception:
+                pass
+
+
+
+
+# =========================================================================
+# 6. FACULTY MASTER SCHEDULE & LAB OCCUPANCY GRIDS
+# =========================================================================
+
+@router.get("/faculty/{faculty_id}/grid")
+def get_faculty_schedule_grid(
+    faculty_id: int,
+    version_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Returns a faculty's complete weekly 6x6 schedule matrix (Monday-Saturday, Periods 1-6)
+    with total hours, target hours, and individual teaching slots.
+    """
+    fac = db.query(Faculty).filter(Faculty.id == faculty_id).first()
+    if not fac:
+        raise HTTPException(status_code=404, detail=f"Faculty #{faculty_id} not found.")
+
+    target_version_id = version_id
+    if not target_version_id:
+        active_version = db.query(TimetableVersion).filter(TimetableVersion.is_active == True).first()
+        if active_version:
+            target_version_id = active_version.id
+
+    entries = []
+    if target_version_id:
+        entries = (
+            db.query(TimetableEntry)
+            .options(
+                joinedload(TimetableEntry.class_section),
+                joinedload(TimetableEntry.subject),
+                joinedload(TimetableEntry.co_faculty)
+            )
+            .filter(
+                TimetableEntry.timetable_version_id == target_version_id,
+                or_(
+                    TimetableEntry.faculty_id == faculty_id,
+                    TimetableEntry.co_faculty_id == faculty_id
+                )
+            )
+            .all()
+        )
+
+    DAYS_LIST = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    grid = {d: {p: None for p in range(6)} for d in DAYS_LIST}
+
+    PERIOD_MAP = {
+        "09:00": 0, "10:00": 1, "11:10": 2, "12:10": 3, "14:00": 4, "15:00": 5
+    }
+
+    actual_hours = 0
+    classes_set = set()
+
+    for e in entries:
+        if 0 <= e.day_of_week < len(DAYS_LIST):
+            day_str = DAYS_LIST[e.day_of_week]
+            p_idx = PERIOD_MAP.get(e.start_time[:5], 0)
+            c_name = e.class_section.name if e.class_section else "Class"
+            s_name = e.subject.name if e.subject else "Subject"
+            classes_set.add(c_name)
+            actual_hours += 1
+
+            grid[day_str][p_idx] = {
+                "entry_id": e.id,
+                "class_name": c_name,
+                "subject_name": s_name,
+                "subject_code": e.subject.code if e.subject else "",
+                "room_number": e.room_number,
+                "entry_type": e.entry_type or "THEORY",
+                "is_co_faculty": (e.co_faculty_id == faculty_id),
+                "timing": f"{e.start_time} - {e.end_time}"
+            }
+
+    return {
+        "faculty_id": fac.id,
+        "faculty_name": fac.name,
+        "designation": fac.designation,
+        "target_workload_hours": fac.target_workload_hours or 20,
+        "actual_hours": actual_hours,
+        "classes_taught": list(classes_set),
+        "grid": grid
+    }
+
+
+@router.get("/labs/grid")
+def get_lab_occupancy_grid(
+    version_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Returns the weekly occupancy matrix for all specialized Labs (LAB-1, LAB-2, LAB-3, ECE LAB, SPORTS).
+    """
+    target_version_id = version_id
+    if not target_version_id:
+        active_version = db.query(TimetableVersion).filter(TimetableVersion.is_active == True).first()
+        if active_version:
+            target_version_id = active_version.id
+
+    entries = []
+    if target_version_id:
+        entries = (
+            db.query(TimetableEntry)
+            .options(
+                joinedload(TimetableEntry.faculty),
+                joinedload(TimetableEntry.class_section),
+                joinedload(TimetableEntry.subject)
+            )
+            .filter(
+                TimetableEntry.timetable_version_id == target_version_id,
+                or_(
+                    TimetableEntry.room_number.ilike("%lab%"),
+                    TimetableEntry.room_number.ilike("%sports%"),
+                    TimetableEntry.entry_type == "LAB"
+                )
+            )
+            .all()
+        )
+
+    LAB_NAMES = ["LAB-1", "LAB-2", "LAB-3", "ECE LAB", "SPORTS"]
+    DAYS_LIST = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    PERIOD_MAP = {"09:00": 0, "10:00": 1, "11:10": 2, "12:10": 3, "14:00": 4, "15:00": 5}
+
+    lab_grids = {lab: {d: {p: None for p in range(6)} for d in DAYS_LIST} for lab in LAB_NAMES}
+
+    for e in entries:
+        r_upper = (e.room_number or "").upper()
+        target_lab = None
+        for l in LAB_NAMES:
+            if l in r_upper:
+                target_lab = l
+                break
+        if not target_lab and "LAB" in r_upper:
+            target_lab = "LAB-1"
+
+        if target_lab and 0 <= e.day_of_week < len(DAYS_LIST):
+            day_str = DAYS_LIST[e.day_of_week]
+            p_idx = PERIOD_MAP.get(e.start_time[:5], 0)
+            c_name = e.class_section.name if e.class_section else "Class"
+            f_name = e.faculty.name if e.faculty else "Faculty"
+            s_name = e.subject.name if e.subject else "Lab Subject"
+
+            lab_grids[target_lab][day_str][p_idx] = {
+                "class_name": c_name,
+                "faculty_name": f_name,
+                "subject_name": s_name,
+                "timing": f"{e.start_time} - {e.end_time}"
+            }
+
+    return lab_grids
+
+
+@router.get("/period-timings")
+def get_period_timings_alias(year_level: Optional[int] = Query(None), db: Session = Depends(get_db)):
+    """Alias for /periods for frontend compatibility."""
+    return get_periods(year_level=year_level, db=db)

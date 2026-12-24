@@ -83,3 +83,12 @@ async def sse_event_stream(request: Request):
             "X-Accel-Buffering": "no"
         }
     )
+
+
+@router.get("/my-notifications", response_model=List[NotificationOut])
+def list_my_notifications_alias(
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Alias for /notifications."""
+    return list_my_notifications(db=db, current_user=current_user)

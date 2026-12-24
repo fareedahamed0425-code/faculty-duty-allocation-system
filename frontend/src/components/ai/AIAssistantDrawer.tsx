@@ -1,3 +1,4 @@
+"use client";
 import React, { useState, useRef, useEffect } from 'react';
 import { Sparkles, X, Send, Bot, ShieldCheck, User as UserIcon, Trash2, Copy, Check } from 'lucide-react';
 import { apiClient } from '../../api/client';

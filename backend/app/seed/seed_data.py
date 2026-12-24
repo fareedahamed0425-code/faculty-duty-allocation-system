@@ -2,8 +2,9 @@ import json
 from datetime import datetime
 from sqlalchemy.orm import Session
 from app.db.session import engine, Base, SessionLocal
+from app.core.config import settings
 from app.core.security import get_password_hash
-from app.models.entities import Role, User, Department, SystemRule
+from app.models.entities import Role, User, Department, SystemRule, TimetablePeriod
 
 ROLES_METADATA = [
     {"name": "ADMIN", "description": "System Administrator with full access", "is_default_exempt": True, "is_default_eligible": False, "permissions": ["all"]},
@@ -121,13 +122,38 @@ def seed_database(db: Session = None, include_demo_data: bool = False, close_db_
                 db.flush()
             dept_map[dept.code] = dept
 
-        # 4. Primary Admin User
-        admin_user = db.query(User).filter(User.email == "admin@apollouniversity.edu.in").first()
+        # 4. Standard 6-Period Institutional Schedule (Year 1..4)
+        standard_periods = [
+            (1, "Period 1", "09:00", "10:00", False),
+            (2, "Period 2", "10:00", "11:00", False),
+            (3, "Period 3", "11:10", "12:10", False),
+            (4, "Period 4", "12:10", "13:00", False),
+            (5, "Period 5", "14:00", "15:00", False),
+            (6, "Period 6", "15:00", "16:00", False),
+        ]
+        for yl in range(1, 5):
+            for p_num, p_name, s_t, e_t, is_brk in standard_periods:
+                existing_p = db.query(TimetablePeriod).filter(
+                    TimetablePeriod.year_level == yl,
+                    TimetablePeriod.period_number == p_num
+                ).first()
+                if not existing_p:
+                    db.add(TimetablePeriod(
+                        year_level=yl,
+                        period_number=p_num,
+                        name=p_name,
+                        start_time=s_t,
+                        end_time=e_t,
+                        is_break=is_brk
+                    ))
+
+        # 5. Primary Admin User
+        admin_user = db.query(User).filter(User.email == settings.SUPER_ADMIN_EMAIL).first()
         if not admin_user:
             admin_user = User(
-                email="admin@apollouniversity.edu.in",
-                hashed_password=get_password_hash("Apollo@2026"),
-                full_name="Apollo Administrator",
+                email=settings.SUPER_ADMIN_EMAIL,
+                hashed_password=get_password_hash(settings.SUPER_ADMIN_PASSWORD),
+                full_name=settings.SUPER_ADMIN_NAME,
                 role_id=roles_map["ADMIN"].id,
                 is_active=True
             )

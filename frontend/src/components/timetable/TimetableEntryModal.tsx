@@ -1,3 +1,4 @@
+"use client";
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../common/Modal';
 import { apiClient } from '../../api/client';

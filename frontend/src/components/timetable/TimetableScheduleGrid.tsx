@@ -1,3 +1,4 @@
+"use client";
 import React from 'react';
 import { TimetableEntry, TimetablePeriod } from '../../types';
 import { Clock, MapPin, User, Edit3, Plus, Edit2, Coffee } from 'lucide-react';

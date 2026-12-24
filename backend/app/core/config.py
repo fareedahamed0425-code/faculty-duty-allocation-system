@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     SECRET_KEY: str = os.getenv("SECRET_KEY", "institution_scheduling_secret_jwt_key_2026_production_grade")
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
+    SUPER_ADMIN_EMAIL: str = os.getenv("SUPER_ADMIN_EMAIL", "admin@apollouniversity.edu.in").strip().lower()
+    SUPER_ADMIN_PASSWORD: str = os.getenv("SUPER_ADMIN_PASSWORD", "Admin@123")
+    SUPER_ADMIN_NAME: str = os.getenv("SUPER_ADMIN_NAME", "Apollo Super Administrator")
     
     # Database
     DATABASE_URL: str = os.getenv(
@@ -34,14 +37,19 @@ class Settings(BaseSettings):
     NVIDIA_API_KEY: Optional[str] = os.getenv("NVIDIA_API_KEY", None)
     NVIDIA_MODEL: str = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
     NVIDIA_INVOKE_URL: str = os.getenv("NVIDIA_INVOKE_URL", "https://integrate.api.nvidia.com/v1/chat/completions")
+    NVIDIA_TABLE_PARSE_MODEL: str = os.getenv("NVIDIA_TABLE_PARSE_MODEL", "nvidia/nemotron-3.5-parse")
+    NVIDIA_TABLE_PARSE_URL: Optional[str] = os.getenv("NVIDIA_TABLE_PARSE_URL", None)
     
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
         "http://localhost:5173",
+        "http://localhost:5174",
+        "http://localhost:8008",
         "http://127.0.0.1:3000",
         "http://127.0.0.1:5173",
-        "*"
+        "http://127.0.0.1:5174",
+        "http://127.0.0.1:8008",
     ]
 
     class Config:

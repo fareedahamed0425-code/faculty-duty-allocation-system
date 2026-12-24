@@ -1,3 +1,4 @@
+"use client";
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User, UserRole } from '../types';
 import { apiClient } from '../api/client';
@@ -84,10 +85,14 @@ export function createFallbackUser(email: string, displayName?: string | null): 
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(() => {
+    if (typeof window === 'undefined') return null;
     const saved = localStorage.getItem('auth_user');
     return saved ? JSON.parse(saved) : null;
   });
-  const [token, setToken] = useState<string | null>(localStorage.getItem('auth_token'));
+  const [token, setToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem('auth_token');
+  });
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // Sync user with backend database
