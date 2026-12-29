@@ -46,20 +46,24 @@ export const FacultyPortal: React.FC = () => {
   const todayDateStr = today.toISOString().split('T')[0];
 
   const fetchFacultyData = async () => {
+    if (!user) return;
     setIsLoading(true);
     try {
-      const [dutiesRes, scheduleRes, notifRes, examRes, attRes] = await Promise.all([
+      const entriesUrl = user.faculty_id
+        ? `/timetables/active/entries?faculty_id=${user.faculty_id}`
+        : '/timetables/active/entries';
+      const [dutiesRes, scheduleRes, notifRes, examRes, attRes] = await Promise.allSettled([
         apiClient.get<SubstitutionDuty[]>('/substitutions/duties'),
-        apiClient.get<TimetableEntry[]>(`/timetables/active/entries?faculty_id=${user?.faculty_id || ''}`),
+        apiClient.get<TimetableEntry[]>(entriesUrl),
         apiClient.get<NotificationItem[]>('/notifications'),
         apiClient.get<ExamDuty[]>('/exam-duties'),
         apiClient.get<AttendanceStatus>('/absences/attendance-status'),
       ]);
-      setDuties(dutiesRes.data);
-      setSchedule(scheduleRes.data);
-      setNotifications(notifRes.data);
-      setExamDuties(examRes.data);
-      setAttendance(attRes.data);
+      if (dutiesRes.status === 'fulfilled') setDuties(dutiesRes.value.data);
+      if (scheduleRes.status === 'fulfilled') setSchedule(scheduleRes.value.data);
+      if (notifRes.status === 'fulfilled') setNotifications(notifRes.value.data);
+      if (examRes.status === 'fulfilled') setExamDuties(examRes.value.data);
+      if (attRes.status === 'fulfilled') setAttendance(attRes.value.data);
     } catch (err) {
       console.error('Failed to load faculty portal data:', err);
     } finally {
